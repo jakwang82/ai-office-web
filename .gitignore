@@ -1,0 +1,10 @@
+# 로컬 실행 부산물 · 저장소에 올리지 않는다
+__pycache__/
+*.pyc
+.pytest_cache/
+tmp/
+.env
+.env.*
+!.env.example
+browser/
+.DS_Store

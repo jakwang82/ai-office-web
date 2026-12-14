@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light" />
+    <title>AI 비서실 · 피클 + 메타 뮤즈</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="config.js"></script>
+    <script src="app.js" defer></script>
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">🏢</span>
+          <span class="brand-text">
+            <strong>AI 비서실</strong>
+            <small>피클 + 메타 뮤즈</small>
+          </span>
+        </div>
+        <button id="logout-btn" class="ghost small hidden" type="button">로그아웃</button>
+      </header>
+
+      <p id="preview-banner" class="banner hidden">
+        미리보기 화면이에요. 실제 릴레이 서버와는 연결되지 않습니다.
+      </p>
+
+      <!-- 로그인 게이트 -->
+      <section id="login-screen" class="card login">
+        <h1>AI 비서실</h1>
+        <p class="login-lead">
+          허용된 Google 계정으로만 들어올 수 있어요. 세션은 이 탭을 닫으면 사라집니다.
+        </p>
+        <div id="google-button" class="google-slot"></div>
+        <p id="login-note" class="note" role="status"></p>
+        <p id="config-warning" class="warn hidden"></p>
+      </section>
+
+      <!-- 본 화면 -->
+      <main id="app-screen" class="hidden">
+        <div class="session-line">
+          <span id="who"></span>
+          <span id="sync-line">동기화 대기</span>
+        </div>
+
+        <nav class="tabs" role="tablist" aria-label="비서실 화면">
+          <button
+            class="tab active"
+            id="tab-btn-directive"
+            data-tab="directive"
+            role="tab"
+            aria-selected="true"
+            aria-controls="tab-directive"
+            type="button"
+          >
+            📋 비서실 지시
+          </button>
+          <button
+            class="tab"
+            id="tab-btn-chat"
+            data-tab="chat"
+            role="tab"
+            aria-selected="false"
+            aria-controls="tab-chat"
+            type="button"
+          >
+            💬 에이전트 채팅방
+          </button>
+        </nav>
+
+        <!-- 탭 1 · 비서실 지시 -->
+        <section id="tab-directive" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-directive">
+          <div class="card">
+            <h2>대상 선택</h2>
+            <div class="target-row" id="target-row" role="group" aria-label="답할 AI 선택">
+              <button class="target active" data-target="agent-room" type="button">
+                <span class="target-name">메타 뮤즈</span>
+                <span class="target-role">기획 · 아이디어</span>
+              </button>
+              <button class="target" data-target="pickle" type="button">
+                <span class="target-name">피클 AI</span>
+                <span class="target-role">실행 · 메일 · 브라우저</span>
+              </button>
+            </div>
+
+            <label class="label" for="directive-input">한 번만 물어볼 질문</label>
+            <textarea
+              id="directive-input"
+              rows="3"
+              maxlength="2000"
+              placeholder="예: 이번 주 블로그 글 소재 3개만 뽑아 줘"
+            ></textarea>
+            <button id="directive-send" class="primary block" type="button">질문 보내기</button>
+            <p id="directive-status" class="status" role="status">25초마다 답변을 확인해요.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>답변</h2>
+              <button id="directive-refresh" class="ghost small" type="button">새로고침</button>
+            </div>
+            <div id="directive-answers" class="answers">
+              <p class="empty">아직 답변이 없어요.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 탭 2 · 에이전트 채팅방 -->
+        <section id="tab-chat" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-btn-chat">
+          <div class="card chat-card">
+            <div class="card-head">
+              <h2>에이전트 채팅방</h2>
+              <div class="chat-tools">
+                <button id="tidy-btn" class="ghost small" type="button">정리</button>
+                <button id="undo-btn" class="ghost small hidden" type="button">되돌리기</button>
+              </div>
+            </div>
+
+            <div id="chat-feed" class="feed" aria-live="polite"></div>
+            <p id="chat-status" class="status" role="status">28초마다 대화를 맞춰요.</p>
+
+            <div class="composer">
+              <div class="mode-row" role="group" aria-label="질문 방식">
+                <button class="mode active" data-mode="single" type="button">💬 1회 질문</button>
+                <button class="mode" data-mode="meeting" type="button">🤝 자동 회의</button>
+              </div>
+
+              <div id="turn-pills" class="pills hidden" role="group" aria-label="회의 턴 수">
+                <button class="pill" data-turns="4" type="button">4턴</button>
+                <button class="pill" data-turns="6" type="button">6턴</button>
+                <button class="pill" data-turns="8" type="button">8턴</button>
+              </div>
+
+              <p id="composer-hint" class="hint">메타 뮤즈가 한 번 답하고 끝나요.</p>
+
+              <div class="input-row">
+                <textarea
+                  id="chat-input"
+                  rows="2"
+                  maxlength="2000"
+                  placeholder="뮤즈에게 한 번 물어보기"
+                ></textarea>
+                <button id="chat-send" class="primary send" type="button">보내기</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+  </body>
+</html>
