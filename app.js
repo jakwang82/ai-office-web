@@ -11,9 +11,28 @@
     session: "aiOffice.session",
     mode: "aiOffice.mode",
     turns: "aiOffice.turns",
+    chatHistory: "aiOffice.chatHistory.v1",
   };
   var DIRECTIVE_POLL_MS = 25000; // 비서실 지시 · 25초
   var CHAT_SYNC_MS = 28000; // 에이전트 채팅방 · 28초
+  var ARCHIVE_LIMIT = 200; // 브라우저 보관함에 남기는 최근 대화 수
+  var ARCHIVE_MAX_CHARS = 1600000; // 보관함 JSON 길이 상한(약 1.5MB)
+  var ARCHIVE_FIELDS = [
+    "id",
+    "meeting_id",
+    "topic",
+    "turn_index",
+    "max_turns",
+    "turns_left",
+    "source",
+    "status",
+    "message",
+    "reply",
+    "created_at",
+    "replied_at",
+    "acked",
+    "acked_at",
+  ];
   var params = new URLSearchParams(window.location.search);
   var PREVIEW = params.get("preview") === "1";
 
@@ -25,6 +44,11 @@
     turns: Number(sessionStorage.getItem(STORAGE.turns)) || 4,
     feed: [],
     cleared: false,
+    clearedAt: null,
+    archive: [], // localStorage 에 보관 중인 전체 대화(서버 피드와 합친 결과)
+    archiveLoaded: false,
+    archiveBody: null, // 마지막으로 저장한 내용 · 같으면 다시 쓰지 않는다
+    serverIds: new Set(), // 이번 동기화에서 서버가 돌려준 id
     sent: new Map(),
     answers: new Map(),
     acked: new Set(),
@@ -469,21 +493,154 @@
   }
 
   // -------------------------------------------------------------- 탭 2 · 에이전트 채팅방
+  // ---------------------------------------------------- 브라우저 보관함(localStorage)
+  // Render 무료 릴레이가 잠들면 임시 저장소(/tmp)가 비어 서버 피드가 [] 이 된다.
+  // 그래서 화면에 올라온 대화를 이 브라우저에 남겨 두고, 서버 피드와 id 로 합쳐서 보여 준다.
+  // (서버·환경변수·DB 를 새로 두지 않는 순수 클라이언트 보관이다. 비밀값은 저장하지 않는다.)
+  function archiveKey() {
+    var email = (state.session && state.session.email) || "";
+    return STORAGE.chatHistory + (email ? ":" + String(email).toLowerCase() : "");
+  }
+
+  function isFeedItem(item) {
+    return Boolean(item && typeof item === "object" && typeof item.id === "string" && item.id);
+  }
+
+  // 보관에는 화면에 쓰는 칸만 남긴다(크기를 예측할 수 있게).
+  function pickItem(item) {
+    var copy = {};
+    ARCHIVE_FIELDS.forEach(function (key) {
+      if (Object.prototype.hasOwnProperty.call(item, key)) copy[key] = item[key];
+    });
+    return copy;
+  }
+
+  function compareFeed(a, b) {
+    var ka = String(a.created_at || "");
+    var kb = String(b.created_at || "");
+    if (ka !== kb) return ka < kb ? -1 : 1;
+    var ia = String(a.id || "");
+    var ib = String(b.id || "");
+    return ia < ib ? -1 : ia > ib ? 1 : 0;
+  }
+
+  function capArchive(items) {
+    var sorted = (items || []).filter(isFeedItem).slice().sort(compareFeed);
+    return sorted.length > ARCHIVE_LIMIT ? sorted.slice(sorted.length - ARCHIVE_LIMIT) : sorted;
+  }
+
+  // 보관본을 먼저 깔고 같은 id 는 서버 값으로 덮는다(서버가 최신).
+  // 다만 서버가 null 로 보낸 칸(예: 아직 답이 없는 reply)은 보관본을 지킨다.
+  function mergeFeed(serverItems, savedItems) {
+    var byId = new Map();
+    (savedItems || []).forEach(function (item) {
+      if (isFeedItem(item)) byId.set(item.id, pickItem(item));
+    });
+    (serverItems || []).forEach(function (item) {
+      if (!isFeedItem(item)) return;
+      var merged = byId.get(item.id) || {};
+      var fresh = pickItem(item);
+      Object.keys(fresh).forEach(function (key) {
+        if (fresh[key] !== null && fresh[key] !== undefined) merged[key] = fresh[key];
+      });
+      byId.set(item.id, merged);
+    });
+    return Array.from(byId.values()).sort(compareFeed);
+  }
+
+  function readArchive() {
+    var empty = { items: [], clearedAt: null };
+    var raw = null;
+    try {
+      raw = window.localStorage.getItem(archiveKey());
+    } catch (err) {
+      return empty; // 사파리 프라이빗 모드 등
+    }
+    if (!raw) return empty;
+    var parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      return empty;
+    }
+    var items = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.items) ? parsed.items : [];
+    var clearedAt =
+      parsed && !Array.isArray(parsed) && typeof parsed.cleared_at === "string" ? parsed.cleared_at : null;
+    return { items: capArchive(items.map(pickItem)), clearedAt: clearedAt };
+  }
+
+  // items 를 보관함에 쓴다. cleared_at 은 '정리한 시각'만 기록하고, 대화 항목은 지우지 않는다.
+  function writeArchive(items, clearedAt) {
+    if (PREVIEW) return; // 미리보기 샘플 대화는 보관하지 않는다
+    if (!state.session) return;
+    var capped = capArchive(items);
+    var body = JSON.stringify(capped);
+    while (capped.length > 1 && body.length > ARCHIVE_MAX_CHARS) {
+      capped = capped.slice(Math.ceil(capped.length / 10)); // 오래된 것부터 버린다
+      body = JSON.stringify(capped);
+    }
+    var cleared = clearedAt || null;
+    var signature = JSON.stringify({ cleared_at: cleared, items: capped });
+    if (signature === state.archiveBody) return; // 28초마다 같은 내용을 다시 쓰지 않는다
+    try {
+      window.localStorage.setItem(
+        archiveKey(),
+        JSON.stringify({
+          version: 1,
+          saved_at: new Date().toISOString(),
+          cleared_at: cleared,
+          items: capped,
+        })
+      );
+      state.archiveBody = signature;
+    } catch (err) {
+      /* 용량 초과·프라이빗 모드 — 보관만 못 할 뿐 화면은 그대로 쓴다 */
+    }
+  }
+
+  // 로그인 뒤 처음 한 번만: 보관본을 읽어 화면 상태(정리 여부)와 피드를 맞춘다.
+  function loadArchive() {
+    if (state.archiveLoaded) return;
+    state.archiveLoaded = true;
+    var archive = readArchive();
+    state.archive = archive.items;
+    state.cleared = Boolean(archive.clearedAt);
+    state.clearedAt = archive.clearedAt;
+    el.undoBtn.classList.toggle("hidden", !state.cleared);
+    if (archive.items.length) {
+      // 서버 응답을 기다리지 않고 지난 대화부터 보여 준다(릴레이가 자고 있어도 화면은 남는다).
+      state.feed = archive.items.slice();
+      renderChat();
+      updateChatStatus();
+    }
+  }
+
   function loadFeed(options) {
     options = options || {};
     if (PREVIEW || !state.session) return;
+    loadArchive();
     api("/api/agent-chat/feed")
       .then(function (data) {
-        state.feed = data.items || [];
+        var serverItems = (data.items || []).filter(isFeedItem);
+        state.serverIds = new Set(
+          serverItems.map(function (item) {
+            return item.id;
+          })
+        );
+        // 서버가 [] 를 돌려줘도(=/tmp 초기화) 보관본을 빈 배열로 덮지 않고 합친다.
+        var merged = capArchive(mergeFeed(serverItems, state.archive));
+        state.feed = merged;
+        state.archive = merged;
+        writeArchive(merged, state.cleared ? state.clearedAt : null);
         renderChat();
         updateChatStatus();
         setNodeText(el.syncLine, "마지막 동기화 " + formatTime(data.server_time));
         // 화면에 올라온 대화는 바로 확인 처리한다(서버가 오래된 항목을 100건까지만 남기고 지울 수 있게).
-        // 대기 중인 항목은 담당 AI 가 답할 때까지 그대로 둔다.
+        // 대기 중인 항목과, 보관본에만 남은 지난 대화는 확인 요청을 보내지 않는다.
         ackItems(
-          state.feed
+          merged
             .filter(function (item) {
-              return item.status === "done" && item.acked === false;
+              return item.status === "done" && item.acked === false && state.serverIds.has(item.id);
             })
             .map(function (item) {
               return item.id;
@@ -496,6 +653,7 @@
       .catch(function (error) {
         if (error.status === 401) return;
         setNodeText(el.chatStatus, error.message || "대화를 불러오지 못했어요.");
+        if (state.feedRendered !== true) renderChat();
       });
   }
 
@@ -550,20 +708,23 @@
       state.feedRendered !== true ||
       feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
     feed.innerHTML = "";
-    if (state.cleared) {
-      var note = document.createElement("p");
-      note.className = "empty";
-      note.textContent = "화면에서만 정리했어요. 서버 기록은 그대로 있고, 되돌리기로 다시 볼 수 있어요.";
-      el.chatFeed.appendChild(note);
-      return;
-    }
-    var items = (state.feed || []).slice().sort(function (a, b) {
-      return String(a.created_at || "").localeCompare(String(b.created_at || ""));
-    });
+    var all = (state.feed || []).slice().sort(compareFeed);
+    var clearedAt = state.cleared && state.clearedAt ? state.clearedAt : null;
+    // '정리' 는 화면만 접는다. 보관본은 그대로 두고, 정리한 시각 뒤에 온 대화는 계속 보인다.
+    var items = clearedAt
+      ? all.filter(function (item) {
+          return String(item.created_at || "") > clearedAt;
+        })
+      : all;
+    var hiddenCount = all.length - items.length;
     if (!items.length) {
       var empty = document.createElement("p");
       empty.className = "empty";
-      empty.textContent = "아직 대화가 없어요. 아래에서 첫 질문을 보내 보세요.";
+      empty.textContent = clearedAt
+        ? "화면에서만 정리했어요. 지난 대화 " +
+          hiddenCount +
+          "건은 이 브라우저에 그대로 보관 중이고, 되돌리기로 다시 볼 수 있어요."
+        : "아직 대화가 없어요. 아래에서 첫 질문을 보내 보세요.";
       el.chatFeed.appendChild(empty);
       return;
     }
@@ -629,7 +790,8 @@
 
   function updateChatStatus() {
     var pending = (state.feed || []).filter(function (item) {
-      return item.status === "pending";
+      // 보관본에만 남은 지난 대기 항목은 서버에 없어 답이 오지 않는다 — 기다림으로 세지 않는다.
+      return item.status === "pending" && state.serverIds.has(item.id);
     });
     var inMeeting = pending.filter(function (item) {
       return item.meeting_id;
@@ -671,6 +833,7 @@
       .then(function () {
         el.chatInput.value = "";
         state.cleared = false;
+        state.clearedAt = null;
         el.undoBtn.classList.add("hidden");
         showToast(
           state.mode === "meeting"
@@ -830,6 +993,11 @@
     setNodeText(el.who, "미리보기 화면");
     setNodeText(el.syncLine, "미리보기");
     state.feed = previewItems();
+    state.serverIds = new Set(
+      state.feed.map(function (item) {
+        return item.id;
+      })
+    );
     setMode(state.mode);
     setTurns(state.turns);
     var tab = params.get("tab") === "chat" ? "chat" : "directive";
@@ -910,14 +1078,20 @@
     });
     el.tidyBtn.addEventListener("click", function () {
       state.cleared = true;
+      state.clearedAt = new Date().toISOString();
       el.undoBtn.classList.remove("hidden");
       renderChat();
-      showToast("화면에서만 정리했어요. 서버 기록은 그대로예요.");
+      // 대화 항목은 지우지 않고 '정리한 시각'만 남긴다(되돌리기·새 대화가 그대로 동작).
+      writeArchive(state.feed, state.clearedAt);
+      showToast("화면에서만 정리했어요. 기록은 이 브라우저에 그대로 보관돼요.");
     });
     el.undoBtn.addEventListener("click", function () {
       state.cleared = false;
+      state.clearedAt = null;
       el.undoBtn.classList.add("hidden");
       renderChat();
+      writeArchive(state.feed, null);
+      showToast("정리하기 전으로 되돌렸어요.");
     });
 
     // 로그아웃(GIS 계정 선택까지 끊으려면 revoke 가 필요하지만, 세션만 지우면 충분하다)
@@ -931,7 +1105,16 @@
       }
       stopTimers();
       clearSession();
+      // 보관함(localStorage)은 이 기기에 남겨 둔다. 다음 로그인 때 같은 계정이면 그대로 다시 보인다.
       state.feed = [];
+      state.archive = [];
+      state.archiveLoaded = false;
+      state.archiveBody = null;
+      state.serverIds = new Set();
+      state.cleared = false;
+      state.clearedAt = null;
+      state.feedRendered = false;
+      el.undoBtn.classList.add("hidden");
       state.sent.clear();
       state.answers.clear();
       showLogin("로그아웃했어요.");
