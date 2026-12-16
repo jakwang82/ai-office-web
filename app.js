@@ -720,7 +720,7 @@
     if (!items.length) {
       var empty = document.createElement("p");
       empty.className = "empty";
-      empty.textContent = clearedAt
+      empty.textContent = clearedAt && hiddenCount
         ? "화면에서만 정리했어요. 지난 대화 " +
           hiddenCount +
           "건은 이 브라우저에 그대로 보관 중이고, 되돌리기로 다시 볼 수 있어요."
