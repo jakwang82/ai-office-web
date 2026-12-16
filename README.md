@@ -23,8 +23,15 @@ scripts/archive_check.py 브라우저 보관함(localStorage)·서버 피드 합
 ## 테스트
 
 ```bash
+pip install quickjs                 # 이 환경엔 브라우저(Chromium)가 없어 JS 엔진으로 app.js 를 그대로 돌린다
 python3 scripts/archive_check.py   # 보관함 병합·중복 제거·정리/되돌리기·200건 상한
 ```
+
+## 보관함(localStorage) 알아 둘 점
+
+- 보관은 **그 브라우저·그 기기에만** 남습니다(서버 백업이 아니라서 다른 기기·다른 브라우저에서는 보이지 않습니다).
+- 키가 `aiOffice.chatHistory.v1:<Google 이메일>` 로 계정별이라, 같은 브라우저에서 계정을 바꾸면 서로 섞이지 않습니다.
+- 브라우저의 '사이트 데이터 삭제'·시크릿 모드에서는 보관되지 않거나 지워집니다. 세션 토큰은 지금처럼 `sessionStorage` 에만 둡니다.
 
 ## 설정 (값 2개)
 
